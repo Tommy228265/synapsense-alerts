@@ -74,7 +74,7 @@ function describe(t) {
   let m;
   if (t.startsWith("PRE-ALERT CANCELLED"))
     return { level: "ok", title: "Alert cancelled", detail: "The wearer confirmed they are OK.",
-             say: "Alert cancelled." };
+             say: "Alert cancelled.", stopsAlarm: true };
   if (t.startsWith("PRE-ALERT"))
     return { level: "warn", title: "Possible seizure",
              detail: "Strong rhythmic shaking was detected. If you are OK, cancel now, otherwise a seizure alert is sent in a few seconds.",
@@ -83,11 +83,11 @@ function describe(t) {
   if (t.startsWith("SEIZURE ALERT"))
     return { level: "danger", title: "Seizure alert",
              detail: "Suspected convulsive seizure. Go to the wearer, turn them on their side and time the seizure. Call 911 if it lasts over 5 minutes.",
-             say: "Warning! Seizure alert! Warning! Seizure alert!", button: "Acknowledge alert" };
+             say: "Warning! Seizure alert! Warning! Seizure alert!", button: "I'm OK – stop alert", alarm: true };
   if (t.startsWith("SEIZURE CONTINUES"))
     return { level: "danger", title: "Seizure continues",
              detail: "The shaking continued after the alert was cancelled. Check on the wearer now.",
-             say: "Warning! The seizure continues!", button: "Acknowledge alert" };
+             say: "Warning! The seizure continues!", button: "I'm OK – stop alert", alarm: true };
   if ((m = t.match(/SEIZURE ENDED, lasted (\d+)s/)))
     return { level: "warn", title: "Seizure ended", detail: `It lasted ${m[1]} seconds. Stay with the wearer until they recover.`,
              say: "The seizure has ended." };
@@ -96,9 +96,10 @@ function describe(t) {
              say: "No movement after the seizure. Check on the wearer." };
   if (t.startsWith("POSSIBLE FALL"))
     return { level: "danger", title: "Possible fall", detail: "A fall followed by no movement was detected. Check on the wearer.",
-             say: "Warning! Possible fall! Warning! Possible fall!", button: "I'm OK – dismiss" };
+             say: "Warning! Possible fall! Warning! Possible fall!", button: "I'm OK – stop alert", alarm: true };
   if (t.startsWith("ALERT ACKNOWLEDGED"))
-    return { level: "ok", title: "Alert acknowledged", detail: "Someone has responded to the alert.", say: "Alert acknowledged." };
+    return { level: "ok", title: "Alert acknowledged", detail: "Someone has responded to the alert.", say: "Alert acknowledged.",
+             stopsAlarm: true };
   if (t.startsWith("LOW BATTERY"))
     return { level: "warn", title: "Low battery", detail: "Please charge the device soon.", say: "Low battery. Please charge the device." };
   if (t.startsWith("NOT WORN"))
@@ -143,13 +144,53 @@ function show(d, demo, withTime) {
   $("action").textContent = d.button || "";
 }
 
+async function sendCancel() {
+  try { if (commandChar) await commandChar.writeValue(new TextEncoder().encode("C")); } catch (err) {}
+}
+
+// Alarm: repeat the warning every 5 s until someone taps "I'm OK". After 30 s without a
+// response, announce an emergency call (simulation only, no call is made), then reset
+// everything for the next test 10 s later.
+let alarm = [];          // timers of the running alarm
+let ignoreAckUntil = 0;  // ignore the device's acknowledgement after an automatic reset
+function stopAlarm() {
+  alarm.forEach((t) => { clearInterval(t); clearTimeout(t); });
+  alarm = [];
+}
+function startAlarm(d) {
+  stopAlarm();
+  alarm.push(setInterval(() => speak(d.say), 5000));
+  alarm.push(setTimeout(() => {
+    stopAlarm();
+    let left = 10;
+    const tick = () => {
+      $("detail").textContent = `No one has responded for 30 seconds. Calling 911 in ${left} seconds unless someone taps "I'm OK". (Simulation: no real call is made.)`;
+    };
+    $("title").textContent = "No response";
+    tick();
+    speak("No response. I will call nine one one in 10 seconds if there is still no response.");
+    alarm.push(setInterval(() => { if (--left > 0) tick(); }, 1000));
+    alarm.push(setTimeout(() => {
+      stopAlarm();
+      sendCancel();
+      ignoreAckUntil = Date.now() + 5000;
+      show({ ...MONITORING, detail: "Simulation finished: no call was made. Ready for the next test." }, false, false);
+      speak("This was a simulation. No call was made. Ready for the next test.");
+    }, 10000));
+  }, 30000));
+}
+
 function onEvent(e) {
   const raw = new TextDecoder().decode(e.target.value);
   const demo = raw.startsWith("DEMO: ");
   const d = describe(raw.replace(/^DEMO: /, ""));
   $("s-raw").textContent = raw;
+  if (alarm.length && !d.alarm && !d.stopsAlarm) return;      // keep alarming until someone responds
+  if (d.stopsAlarm && Date.now() < ignoreAckUntil) return;
+  stopAlarm();
   show(d, demo, d !== MONITORING);
   speak(d.say);
+  if (d.alarm) startAlarm(d);
 }
 
 // Live status, e.g. "IDLE 11mg 0.0Hz 91%"
@@ -163,11 +204,11 @@ function onStatus(e) {
   $("s-bat").textContent = p[3] || "-";
 }
 
-$("action").onclick = async () => {
-  $("action").hidden = true;
+$("action").onclick = () => {
+  stopAlarm();
   speechSynthesis.cancel();
-  if (commandChar) await commandChar.writeValue(new TextEncoder().encode("C"));
-  if ($("action").textContent.includes("dismiss")) show(MONITORING, false, false);
+  sendCancel();
+  show({ level: "ok", title: "OK", detail: "The alert was stopped. Monitoring continues." }, false, false);
 };
 
 $("toggle").onclick = () => {
