@@ -104,9 +104,21 @@ function describe(t) {
   if (t.startsWith("NOT WORN"))
     return { level: "warn", title: "Device not worn?", detail: "No movement for 30 minutes. Is the device on the wrist?",
              say: "Is the device being worn?" };
-  if (/SENSOR FAULT|SENSOR RESTARTED|SENSOR SATURATED|DATA OVERRUN|BLUETOOTH FAULT/.test(t))
-    return { level: "warn", title: "Device problem", detail: "The device reported a sensor problem. Seizure detection may be affected.",
-             say: "The device reported a problem." };
+  // Short device warnings: shown for a moment, then the page returns to "All clear".
+  if (t.startsWith("SENSOR SATURATED"))
+    return { level: "warn", title: "Very strong movement", autoClear: true,
+             detail: "The motion sensor briefly reached its limit, e.g. after a drop or a hard shake. Monitoring continues." };
+  if (t.startsWith("DATA OVERRUN"))
+    return { level: "warn", title: "Motion data skipped", autoClear: true,
+             detail: "A short piece of motion data was lost. Monitoring continues." };
+  if (t.startsWith("SENSOR RESTARTED"))
+    return { level: "warn", title: "Sensor restarted", autoClear: true,
+             detail: "The motion sensor stopped and was restarted automatically. Monitoring continues." };
+  // Real failure: stays until the device reports "SENSOR OK".
+  if (/SENSOR FAULT|BLUETOOTH FAULT/.test(t))
+    return { level: "danger", title: "Device problem",
+             detail: "The motion sensor is not working, so seizures cannot be detected. Restart the device.",
+             say: "Warning! The device is not working. Restart the device." };
   return MONITORING;   // READY, SENSOR OK, BATTERY OK, CALIBRATION DONE
 }
 
@@ -118,7 +130,10 @@ function speak(text) {
   speechSynthesis.speak(u);
 }
 
+let clearTimer = null;
 function show(d, demo, withTime) {
+  clearTimeout(clearTimer);
+  if (d.autoClear) clearTimer = setTimeout(() => show(MONITORING, false, false), 15000);
   $("card").className = "card " + d.level;
   $("title").textContent = d.title;
   $("detail").textContent = d.detail;
