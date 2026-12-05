@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SynapSense Alerts</title>
+<style>
+  body { font-family: -apple-system, Helvetica, Arial, sans-serif; margin: 20px; text-align: center; }
+  button { font-size: 22px; padding: 14px 28px; }
+  #status { margin: 16px 0; color: #555; }
+  #msg { font-size: 30px; font-weight: bold; margin-top: 30px; }
+  body.alarm { background: #c00; color: #fff; }
+  body.alarm #status { color: #fff; }
+</style>
+</head>
+<body>
+<h2>SynapSense Alerts</h2>
+<button id="connect">Connect</button>
+<div id="status">Not connected</div>
+<div id="msg"></div>
+
+<script>
+// SynapSense service and its Event characteristic (short text, one line per event)
+const SERVICE = "7b3a0001-3c2d-4f8e-9a61-5e2b7c9d1a00";
+const EVENT = "7b3a0002-3c2d-4f8e-9a61-5e2b7c9d1a00";
+
+const statusEl = document.getElementById("status");
+const msgEl = document.getElementById("msg");
+let device = null;
+
+// What to say for each kind of event; other events are read as they are.
+function spokenText(text) {
+  const t = text.replace(/^DEMO: /, "");
+  if (t.includes("SEIZURE ALERT")) return "Warning! Seizure alert! Warning! Seizure alert!";
+  if (t.includes("SEIZURE CONTINUES")) return "Warning! The seizure continues!";
+  if (t.includes("POSSIBLE FALL")) return "Warning! Possible fall! Warning! Possible fall!";
+  if (t.includes("PRE-ALERT CANCELLED")) return "Pre-alert cancelled.";
+  if (t.includes("PRE-ALERT")) return "Pre-alert. Possible seizure.";
+  if (t.includes("NO MOVEMENT")) return "No movement after the seizure. Check on the wearer.";
+  if (t.includes("SEIZURE ENDED")) return "The seizure has ended.";
+  return t.toLowerCase();
+}
+
+function speak(text) {
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-US";
+  speechSynthesis.speak(u);
+}
+
+function onEvent(e) {
+  const text = new TextDecoder().decode(e.target.value);
+  msgEl.textContent = text;
+  const urgent = /SEIZURE ALERT|SEIZURE CONTINUES|POSSIBLE FALL|PRE-ALERT(?! CANCELLED)/.test(text);
+  document.body.className = urgent ? "alarm" : "";
+  speak(spokenText(text));
+}
+
+async function connect() {
+  statusEl.textContent = "Connecting...";
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE);
+  const ch = await service.getCharacteristic(EVENT);
+  ch.addEventListener("characteristicvaluechanged", onEvent);
+  await ch.startNotifications();
+  statusEl.textContent = "Connected to " + device.name + ". Keep this page open.";
+}
+
+document.getElementById("connect").onclick = async () => {
+  speak("Connecting");   // a first tap is needed before the phone allows speech
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ name: "SynapSense" }],
+      optionalServices: [SERVICE],
+    });
+    device.addEventListener("gattserverdisconnected", async () => {
+      statusEl.textContent = "Disconnected, reconnecting...";
+      speak("Device disconnected");
+      for (;;) {
+        try { await connect(); speak("Reconnected"); return; }
+        catch (err) { await new Promise(r => setTimeout(r, 3000)); }
+      }
+    });
+    await connect();
+    speak("Connected");
+  } catch (err) {
+    statusEl.textContent = "Error: " + err.message;
+  }
+};
+
+if (!navigator.bluetooth) {
+  statusEl.textContent = "This browser has no Bluetooth. On iPhone open this page in the Bluefy app.";
+}
+</script>
+</body>
+</html>
