@@ -3,93 +3,209 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SynapSense Alerts</title>
+<title>SynapSense</title>
 <style>
-  body { font-family: -apple-system, Helvetica, Arial, sans-serif; margin: 20px; text-align: center; }
-  button { font-size: 22px; padding: 14px 28px; }
-  #status { margin: 16px 0; color: #555; }
-  #msg { font-size: 30px; font-weight: bold; margin-top: 30px; }
-  body.alarm { background: #c00; color: #fff; }
-  body.alarm #status { color: #fff; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, Helvetica, Arial, sans-serif; margin: 0; padding: 20px;
+         background: #f2f2f7; color: #1c1c1e; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  h1 { font-size: 24px; margin: 0; }
+  #conn { font-size: 15px; color: #8e8e93; }
+  #conn.on { color: #34c759; }
+  .card { border-radius: 18px; padding: 24px 20px; background: #fff; text-align: center; }
+  .card h2 { font-size: 28px; margin: 0 0 10px; }
+  .card p { font-size: 18px; line-height: 1.4; margin: 0; }
+  .card .time { font-size: 14px; opacity: 0.8; margin-top: 12px; }
+  .card.danger { background: #d70015; color: #fff; }
+  .card.warn { background: #ff9f0a; color: #1c1c1e; }
+  .card.ok { background: #34c759; color: #fff; }
+  .badge { display: inline-block; font-size: 13px; padding: 2px 8px; border-radius: 8px;
+           background: rgba(0,0,0,0.2); margin-bottom: 8px; }
+  button { display: block; width: 100%; font-size: 19px; padding: 16px; margin-top: 14px;
+           border: none; border-radius: 14px; background: #007aff; color: #fff; }
+  button.light { background: #fff; color: #007aff; }
+  #action { background: #fff; color: #1c1c1e; font-weight: bold; }
+  table { width: 100%; background: #fff; border-radius: 14px; margin-top: 12px; border-collapse: collapse; }
+  td { padding: 12px 16px; border-bottom: 1px solid #e5e5ea; font-size: 16px; }
+  td:last-child { text-align: right; color: #3a3a3c; word-break: break-word; }
+  tr:last-child td { border-bottom: none; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<h2>SynapSense Alerts</h2>
-<button id="connect">Connect</button>
-<div id="status">Not connected</div>
-<div id="msg"></div>
+<header>
+  <h1>SynapSense</h1>
+  <span id="conn">Not connected</span>
+</header>
+
+<button id="connect">Connect to device</button>
+
+<div id="card" class="card">
+  <span id="badge" class="badge" hidden>Demo</span>
+  <h2 id="title">Not connected</h2>
+  <p id="detail">Tap "Connect to device" and choose SynapSense.</p>
+  <div id="time" class="time"></div>
+  <button id="action" hidden></button>
+</div>
+
+<button id="toggle" class="light" hidden>See XIAO board status</button>
+<table id="status" hidden>
+  <tr><td>Device state</td><td id="s-state">-</td></tr>
+  <tr><td>Movement level</td><td id="s-move">-</td></tr>
+  <tr><td>Rhythm frequency</td><td id="s-freq">-</td></tr>
+  <tr><td>Battery</td><td id="s-bat">-</td></tr>
+  <tr><td>Last message</td><td id="s-raw">-</td></tr>
+</table>
 
 <script>
-// SynapSense service and its Event characteristic (short text, one line per event)
 const SERVICE = "7b3a0001-3c2d-4f8e-9a61-5e2b7c9d1a00";
-const EVENT = "7b3a0002-3c2d-4f8e-9a61-5e2b7c9d1a00";
+const EVENT   = "7b3a0002-3c2d-4f8e-9a61-5e2b7c9d1a00";   // short event text
+const STATUS  = "7b3a0003-3c2d-4f8e-9a61-5e2b7c9d1a00";   // live status text
+const COMMAND = "7b3a0004-3c2d-4f8e-9a61-5e2b7c9d1a00";   // text commands
 
-const statusEl = document.getElementById("status");
-const msgEl = document.getElementById("msg");
-let device = null;
+const $ = (id) => document.getElementById(id);
+let device = null, commandChar = null;
 
-// What to say for each kind of event; other events are read as they are.
-function spokenText(text) {
-  const t = text.replace(/^DEMO: /, "");
-  if (t.includes("SEIZURE ALERT")) return "Warning! Seizure alert! Warning! Seizure alert!";
-  if (t.includes("SEIZURE CONTINUES")) return "Warning! The seizure continues!";
-  if (t.includes("POSSIBLE FALL")) return "Warning! Possible fall! Warning! Possible fall!";
-  if (t.includes("PRE-ALERT CANCELLED")) return "Pre-alert cancelled.";
-  if (t.includes("PRE-ALERT")) return "Pre-alert. Possible seizure.";
-  if (t.includes("NO MOVEMENT")) return "No movement after the seizure. Check on the wearer.";
-  if (t.includes("SEIZURE ENDED")) return "The seizure has ended.";
-  return t.toLowerCase();
+const MONITORING = { level: "ok", title: "All clear", detail: "The wearer is being monitored." };
+
+// Event text from the device -> what the user sees and hears.
+// level: danger (red), warn (orange), ok (green), "" (white)
+function describe(t) {
+  let m;
+  if (t.startsWith("PRE-ALERT CANCELLED"))
+    return { level: "ok", title: "Alert cancelled", detail: "The wearer confirmed they are OK.",
+             say: "Alert cancelled." };
+  if (t.startsWith("PRE-ALERT"))
+    return { level: "warn", title: "Possible seizure",
+             detail: "Strong rhythmic shaking was detected. If you are OK, cancel now, otherwise a seizure alert is sent in a few seconds.",
+             say: "Possible seizure detected. If you are OK, cancel the alert.",
+             button: "I'm OK – cancel alert" };
+  if (t.startsWith("SEIZURE ALERT"))
+    return { level: "danger", title: "Seizure alert",
+             detail: "Suspected convulsive seizure. Go to the wearer, turn them on their side and time the seizure. Call 911 if it lasts over 5 minutes.",
+             say: "Warning! Seizure alert! Warning! Seizure alert!", button: "Acknowledge alert" };
+  if (t.startsWith("SEIZURE CONTINUES"))
+    return { level: "danger", title: "Seizure continues",
+             detail: "The shaking continued after the alert was cancelled. Check on the wearer now.",
+             say: "Warning! The seizure continues!", button: "Acknowledge alert" };
+  if ((m = t.match(/SEIZURE ENDED, lasted (\d+)s/)))
+    return { level: "warn", title: "Seizure ended", detail: `It lasted ${m[1]} seconds. Stay with the wearer until they recover.`,
+             say: "The seizure has ended." };
+  if (t.startsWith("NO MOVEMENT"))
+    return { level: "danger", title: "No movement", detail: "No movement since the seizure ended. Check on the wearer.",
+             say: "No movement after the seizure. Check on the wearer." };
+  if (t.startsWith("POSSIBLE FALL"))
+    return { level: "danger", title: "Possible fall", detail: "A fall followed by no movement was detected. Check on the wearer.",
+             say: "Warning! Possible fall! Warning! Possible fall!", button: "I'm OK – dismiss" };
+  if (t.startsWith("ALERT ACKNOWLEDGED"))
+    return { level: "ok", title: "Alert acknowledged", detail: "Someone has responded to the alert.", say: "Alert acknowledged." };
+  if (t.startsWith("LOW BATTERY"))
+    return { level: "warn", title: "Low battery", detail: "Please charge the device soon.", say: "Low battery. Please charge the device." };
+  if (t.startsWith("NOT WORN"))
+    return { level: "warn", title: "Device not worn?", detail: "No movement for 30 minutes. Is the device on the wrist?",
+             say: "Is the device being worn?" };
+  if (/SENSOR FAULT|SENSOR RESTARTED|SENSOR SATURATED|DATA OVERRUN|BLUETOOTH FAULT/.test(t))
+    return { level: "warn", title: "Device problem", detail: "The device reported a sensor problem. Seizure detection may be affected.",
+             say: "The device reported a problem." };
+  return MONITORING;   // READY, SENSOR OK, BATTERY OK, CALIBRATION DONE
 }
 
 function speak(text) {
+  if (!text) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = "en-US";
   speechSynthesis.speak(u);
 }
 
+function show(d, demo, withTime) {
+  $("card").className = "card " + d.level;
+  $("title").textContent = d.title;
+  $("detail").textContent = d.detail;
+  $("badge").hidden = !demo;
+  $("time").textContent = withTime ? "at " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  $("action").hidden = !d.button;
+  $("action").textContent = d.button || "";
+}
+
 function onEvent(e) {
-  const text = new TextDecoder().decode(e.target.value);
-  msgEl.textContent = text;
-  const urgent = /SEIZURE ALERT|SEIZURE CONTINUES|POSSIBLE FALL|PRE-ALERT(?! CANCELLED)/.test(text);
-  document.body.className = urgent ? "alarm" : "";
-  speak(spokenText(text));
+  const raw = new TextDecoder().decode(e.target.value);
+  const demo = raw.startsWith("DEMO: ");
+  const d = describe(raw.replace(/^DEMO: /, ""));
+  $("s-raw").textContent = raw;
+  show(d, demo, d !== MONITORING);
+  speak(d.say);
+}
+
+// Live status, e.g. "IDLE 11mg 0.0Hz 91%"
+const STATES = { IDLE: "Monitoring", CANDIDATE: "Watching movement", "PRE-ALERT": "Pre-alert",
+                 ALERT: "Alert", CANCELLED: "Cancelled", COOLDOWN: "After an event" };
+function onStatus(e) {
+  const p = new TextDecoder().decode(e.target.value).split(" ");
+  $("s-state").textContent = STATES[p[0]] || p[0];
+  $("s-move").textContent = p[1] ? p[1].replace("mg", " mg") : "-";
+  $("s-freq").textContent = p[2] ? p[2].replace("Hz", " Hz") : "-";
+  $("s-bat").textContent = p[3] || "-";
+}
+
+$("action").onclick = async () => {
+  $("action").hidden = true;
+  speechSynthesis.cancel();
+  if (commandChar) await commandChar.writeValue(new TextEncoder().encode("C"));
+  if ($("action").textContent.includes("dismiss")) show(MONITORING, false, false);
+};
+
+$("toggle").onclick = () => {
+  $("status").hidden = !$("status").hidden;
+  $("toggle").textContent = $("status").hidden ? "See XIAO board status" : "Hide XIAO board status";
+};
+
+function setConnected(on) {
+  $("conn").textContent = on ? "● Connected" : "Not connected";
+  $("conn").className = on ? "on" : "";
+  $("connect").hidden = on;
+  $("toggle").hidden = !on;
 }
 
 async function connect() {
-  statusEl.textContent = "Connecting...";
   const server = await device.gatt.connect();
   const service = await server.getPrimaryService(SERVICE);
-  const ch = await service.getCharacteristic(EVENT);
-  ch.addEventListener("characteristicvaluechanged", onEvent);
-  await ch.startNotifications();
-  statusEl.textContent = "Connected to " + device.name + ". Keep this page open.";
+  const ev = await service.getCharacteristic(EVENT);
+  const st = await service.getCharacteristic(STATUS);
+  commandChar = await service.getCharacteristic(COMMAND);
+  ev.addEventListener("characteristicvaluechanged", onEvent);
+  st.addEventListener("characteristicvaluechanged", onStatus);
+  await ev.startNotifications();
+  await st.startNotifications();
+  setConnected(true);
+  show(MONITORING, false, false);
 }
 
-document.getElementById("connect").onclick = async () => {
-  speak("Connecting");   // a first tap is needed before the phone allows speech
+$("connect").onclick = async () => {
+  speak("Connecting");   // the first tap unlocks speech on iPhone
   try {
     device = await navigator.bluetooth.requestDevice({
-      filters: [{ name: "SynapSense" }],
+      filters: [{ services: [SERVICE] }, { namePrefix: "Synap" }],
       optionalServices: [SERVICE],
     });
     device.addEventListener("gattserverdisconnected", async () => {
-      statusEl.textContent = "Disconnected, reconnecting...";
+      setConnected(false);
+      show({ level: "warn", title: "Connection lost", detail: "Reconnecting to the device..." }, false, true);
       speak("Device disconnected");
       for (;;) {
         try { await connect(); speak("Reconnected"); return; }
-        catch (err) { await new Promise(r => setTimeout(r, 3000)); }
+        catch (err) { await new Promise((r) => setTimeout(r, 3000)); }
       }
     });
     await connect();
     speak("Connected");
   } catch (err) {
-    statusEl.textContent = "Error: " + err.message;
+    $("detail").textContent = "Could not connect: " + err.message;
   }
 };
 
 if (!navigator.bluetooth) {
-  statusEl.textContent = "This browser has no Bluetooth. On iPhone open this page in the Bluefy app.";
+  $("detail").textContent = "This browser has no Bluetooth. On iPhone, open this page in the Bluefy app.";
 }
 </script>
 </body>
