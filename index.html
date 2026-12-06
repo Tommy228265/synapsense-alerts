@@ -10,12 +10,13 @@
          background: #f2f2f7; color: #1c1c1e; }
   header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
   h1 { font-size: 24px; margin: 0; }
+  h3 { font-size: 15px; color: #6c6c70; font-weight: normal; margin: 20px 4px 0; }
   #conn { font-size: 15px; color: #8e8e93; }
   #conn.on { color: #34c759; }
   .card { border-radius: 18px; padding: 24px 20px; background: #fff; text-align: center; }
   .card h2 { font-size: 28px; margin: 0 0 10px; }
   .card p { font-size: 18px; line-height: 1.4; margin: 0; }
-  .card .time { font-size: 14px; opacity: 0.8; margin-top: 12px; }
+  .card .note { font-size: 14px; opacity: 0.85; margin-top: 12px; }
   .card.danger { background: #d70015; color: #fff; }
   .card.warn { background: #ff9f0a; color: #1c1c1e; }
   .card.ok { background: #34c759; color: #fff; }
@@ -25,9 +26,10 @@
            border: none; border-radius: 14px; background: #007aff; color: #fff; }
   button.light { background: #fff; color: #007aff; }
   #action { background: #fff; color: #1c1c1e; font-weight: bold; }
-  table { width: 100%; background: #fff; border-radius: 14px; margin-top: 12px; border-collapse: collapse; }
+  table { width: 100%; background: #fff; border-radius: 14px; margin-top: 8px; border-collapse: collapse; }
   td { padding: 12px 16px; border-bottom: 1px solid #e5e5ea; font-size: 16px; }
-  td:last-child { text-align: right; color: #3a3a3c; word-break: break-word; }
+  #status td:last-child { text-align: right; color: #3a3a3c; word-break: break-word; }
+  #log td:first-child { color: #8e8e93; white-space: nowrap; width: 1%; }
   tr:last-child td { border-bottom: none; }
   [hidden] { display: none !important; }
 </style>
@@ -44,18 +46,21 @@
   <span id="badge" class="badge" hidden>Demo</span>
   <h2 id="title">Not connected</h2>
   <p id="detail">Tap "Connect to device" and choose SynapSense.</p>
-  <div id="time" class="time"></div>
+  <div id="note" class="note"></div>
   <button id="action" hidden></button>
 </div>
 
 <button id="toggle" class="light" hidden>See XIAO board status</button>
-<table id="status" hidden>
-  <tr><td>Device state</td><td id="s-state">-</td></tr>
-  <tr><td>Movement level</td><td id="s-move">-</td></tr>
-  <tr><td>Rhythm frequency</td><td id="s-freq">-</td></tr>
-  <tr><td>Battery</td><td id="s-bat">-</td></tr>
-  <tr><td>Last message</td><td id="s-raw">-</td></tr>
-</table>
+<div id="panel" hidden>
+  <table id="status">
+    <tr><td>Device state</td><td id="s-state">-</td></tr>
+    <tr><td>Movement level</td><td id="s-move">-</td></tr>
+    <tr><td>Rhythm frequency</td><td id="s-freq">-</td></tr>
+    <tr><td>Battery</td><td id="s-bat">-</td></tr>
+  </table>
+  <h3>Recent events</h3>
+  <table id="log"><tr><td>-</td><td>No events yet</td></tr></table>
+</div>
 
 <script>
 const SERVICE = "7b3a0001-3c2d-4f8e-9a61-5e2b7c9d1a00";
@@ -64,63 +69,60 @@ const STATUS  = "7b3a0003-3c2d-4f8e-9a61-5e2b7c9d1a00";   // live status text
 const COMMAND = "7b3a0004-3c2d-4f8e-9a61-5e2b7c9d1a00";   // text commands
 
 const $ = (id) => document.getElementById(id);
+const clock = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 let device = null, commandChar = null;
+let current = null;   // attention card on screen, or null for "All clear"
+let lastNote = "";    // small line under "All clear", e.g. the last seizure
 
-const MONITORING = { level: "ok", title: "All clear", detail: "The wearer is being monitored." };
-
-// Event text from the device -> what the user sees and hears.
-// level: danger (red), warn (orange), ok (green), "" (white)
+// Device event text -> what the page does.
+//   card:  needs attention; shown in the big card ("danger" red / "warn" orange) until handled
+//   alarm: repeat the warning until someone responds
+//   note:  quiet event; only a small line under "All clear"
+//   log:   line in "Recent events" (every event is logged)
 function describe(t) {
   let m;
   if (t.startsWith("PRE-ALERT CANCELLED"))
-    return { level: "ok", title: "Alert cancelled", detail: "The wearer confirmed they are OK.",
-             say: "Alert cancelled.", stopsAlarm: true };
+    return { log: "Pre-alert cancelled by the wearer", note: "Last alert cancelled", say: "Alert cancelled.", stopsAlarm: true };
   if (t.startsWith("PRE-ALERT"))
-    return { level: "warn", title: "Possible seizure",
+    return { card: "warn", title: "Possible seizure", log: "Possible seizure (pre-alert)",
              detail: "Strong rhythmic shaking was detected. If you are OK, cancel now, otherwise a seizure alert is sent in a few seconds.",
-             say: "Possible seizure detected. If you are OK, cancel the alert.",
-             button: "I'm OK – cancel alert" };
+             say: "Possible seizure detected. If you are OK, cancel the alert.", button: "I'm OK – cancel alert" };
   if (t.startsWith("SEIZURE ALERT"))
-    return { level: "danger", title: "Seizure alert",
+    return { card: "danger", alarm: true, title: "Seizure alert", log: "Seizure alert",
              detail: "Suspected convulsive seizure. Go to the wearer, turn them on their side and time the seizure. Call 911 if it lasts over 5 minutes.",
-             say: "Warning! Seizure alert! Warning! Seizure alert!", button: "I'm OK – stop alert", alarm: true };
+             say: "Warning! Seizure alert! Warning! Seizure alert!", button: "I'm OK – stop alert" };
   if (t.startsWith("SEIZURE CONTINUES"))
-    return { level: "danger", title: "Seizure continues",
+    return { card: "danger", alarm: true, title: "Seizure continues", log: "Seizure continues after cancel",
              detail: "The shaking continued after the alert was cancelled. Check on the wearer now.",
-             say: "Warning! The seizure continues!", button: "I'm OK – stop alert", alarm: true };
+             say: "Warning! The seizure continues!", button: "I'm OK – stop alert" };
   if ((m = t.match(/SEIZURE ENDED, lasted (\d+)s/)))
-    return { level: "warn", title: "Seizure ended", detail: `It lasted ${m[1]} seconds. Stay with the wearer until they recover.`,
-             say: "The seizure has ended." };
+    return { log: `Seizure ended, lasted ${m[1]} s`, note: `Last seizure lasted ${m[1]} s`, say: "The seizure has ended." };
   if (t.startsWith("NO MOVEMENT"))
-    return { level: "danger", title: "No movement", detail: "No movement since the seizure ended. Check on the wearer.",
-             say: "No movement after the seizure. Check on the wearer." };
+    return { card: "danger", title: "No movement", log: "No movement after the seizure",
+             detail: "No movement since the seizure ended. Check on the wearer.",
+             say: "No movement after the seizure. Check on the wearer.", button: "I'm checking on them" };
   if (t.startsWith("POSSIBLE FALL"))
-    return { level: "danger", title: "Possible fall", detail: "A fall followed by no movement was detected. Check on the wearer.",
-             say: "Warning! Possible fall! Warning! Possible fall!", button: "I'm OK – stop alert", alarm: true };
+    return { card: "danger", alarm: true, title: "Possible fall", log: "Possible fall",
+             detail: "A fall followed by no movement was detected. Check on the wearer.",
+             say: "Warning! Possible fall! Warning! Possible fall!", button: "I'm OK – stop alert" };
   if (t.startsWith("ALERT ACKNOWLEDGED"))
-    return { level: "ok", title: "Alert acknowledged", detail: "Someone has responded to the alert.", say: "Alert acknowledged.",
-             stopsAlarm: true };
+    return { log: "Alert acknowledged", note: "Last alert acknowledged", stopsAlarm: true };
   if (t.startsWith("LOW BATTERY"))
-    return { level: "warn", title: "Low battery", detail: "Please charge the device soon.", say: "Low battery. Please charge the device." };
+    return { card: "warn", title: "Low battery", log: "Low battery", detail: "Please charge the device soon.",
+             say: "Low battery. Please charge the device.", button: "Got it" };
   if (t.startsWith("NOT WORN"))
-    return { level: "warn", title: "Device not worn?", detail: "No movement for 30 minutes. Is the device on the wrist?",
-             say: "Is the device being worn?" };
-  // Short device warnings: shown for a moment, then the page returns to "All clear".
-  if (t.startsWith("SENSOR SATURATED"))
-    return { level: "warn", title: "Very strong movement", autoClear: true,
-             detail: "The motion sensor briefly reached its limit, e.g. after a drop or a hard shake. Monitoring continues." };
-  if (t.startsWith("DATA OVERRUN"))
-    return { level: "warn", title: "Motion data skipped", autoClear: true,
-             detail: "A short piece of motion data was lost. Monitoring continues." };
-  if (t.startsWith("SENSOR RESTARTED"))
-    return { level: "warn", title: "Sensor restarted", autoClear: true,
-             detail: "The motion sensor stopped and was restarted automatically. Monitoring continues." };
-  // Real failure: stays until the device reports "SENSOR OK".
+    return { card: "warn", title: "Device not worn?", log: "No movement for 30 minutes",
+             detail: "No movement for 30 minutes. Is the device on the wrist?", say: "Is the device being worn?", button: "Got it" };
   if (/SENSOR FAULT|BLUETOOTH FAULT/.test(t))
-    return { level: "danger", title: "Device problem",
+    return { card: "danger", title: "Device problem", log: "Motion sensor not working",
              detail: "The motion sensor is not working, so seizures cannot be detected. Restart the device.",
-             say: "Warning! The device is not working. Restart the device." };
-  return MONITORING;   // READY, SENSOR OK, BATTERY OK, CALIBRATION DONE
+             say: "Warning! The device is not working. Restart the device.", button: "Got it" };
+  if (t.startsWith("SENSOR SATURATED")) return { log: "Very strong movement (sensor at its limit)" };
+  if (t.startsWith("DATA OVERRUN")) return { log: "Some motion data skipped" };
+  if (t.startsWith("SENSOR RESTARTED")) return { log: "Motion sensor restarted automatically" };
+  if (t.startsWith("SENSOR OK")) return { log: "Motion sensor OK", fixes: "Device problem" };
+  if (t.startsWith("BATTERY OK")) return { log: "Battery OK", fixes: "Low battery" };
+  return { log: t.charAt(0) + t.slice(1).toLowerCase() };   // READY, CALIBRATION DONE, ...
 }
 
 function speak(text) {
@@ -131,17 +133,36 @@ function speak(text) {
   speechSynthesis.speak(u);
 }
 
-let clearTimer = null;
-function show(d, demo, withTime) {
-  clearTimeout(clearTimer);
-  if (d.autoClear) clearTimer = setTimeout(() => show(MONITORING, false, false), 15000);
-  $("card").className = "card " + d.level;
+function showCard(d, demo) {
+  current = d;
+  $("card").className = "card " + d.card;
   $("title").textContent = d.title;
   $("detail").textContent = d.detail;
+  $("note").textContent = "at " + clock();
   $("badge").hidden = !demo;
-  $("time").textContent = withTime ? "at " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
   $("action").hidden = !d.button;
   $("action").textContent = d.button || "";
+}
+
+function showClear(note) {
+  current = null;
+  if (note) lastNote = note + " (" + clock() + ")";
+  $("card").className = "card ok";
+  $("title").textContent = "All clear";
+  $("detail").textContent = "The wearer is being monitored.";
+  $("note").textContent = lastNote;
+  $("badge").hidden = true;
+  $("action").hidden = true;
+}
+
+function addLog(text, demo) {
+  const row = document.createElement("tr");
+  row.innerHTML = "<td></td><td></td>";
+  row.cells[0].textContent = clock();
+  row.cells[1].textContent = (demo ? "[Demo] " : "") + text;
+  if ($("log").rows[0].cells[0].textContent === "-") $("log").deleteRow(0);
+  $("log").prepend(row);
+  while ($("log").rows.length > 8) $("log").deleteRow(8);
 }
 
 async function sendCancel() {
@@ -174,7 +195,8 @@ function startAlarm(d) {
       stopAlarm();
       sendCancel();
       ignoreAckUntil = Date.now() + 5000;
-      show({ ...MONITORING, detail: "Simulation finished: no call was made. Ready for the next test." }, false, false);
+      addLog("No response, 911 call simulated (no real call)");
+      showClear("Simulated 911 call, no real call made");
       speak("This was a simulation. No call was made. Ready for the next test.");
     }, 10000));
   }, 30000));
@@ -184,13 +206,27 @@ function onEvent(e) {
   const raw = new TextDecoder().decode(e.target.value);
   const demo = raw.startsWith("DEMO: ");
   const d = describe(raw.replace(/^DEMO: /, ""));
-  $("s-raw").textContent = raw;
-  if (alarm.length && !d.alarm && !d.stopsAlarm) return;      // keep alarming until someone responds
-  if (d.stopsAlarm && Date.now() < ignoreAckUntil) return;
-  stopAlarm();
-  show(d, demo, d !== MONITORING);
-  speak(d.say);
-  if (d.alarm) startAlarm(d);
+  addLog(d.log, demo);
+
+  if (d.card) {
+    if (alarm.length && !d.alarm) return;   // keep alarming until someone responds
+    stopAlarm();
+    showCard(d, demo);
+    speak(d.say);
+    if (d.alarm) startAlarm(d);
+    return;
+  }
+  // Quiet events never replace a card that needs attention.
+  if (d.stopsAlarm) {
+    if (Date.now() < ignoreAckUntil) return;
+    stopAlarm();
+    showClear(d.note);
+  } else if (d.fixes && current && current.title === d.fixes) {
+    showClear();
+  } else if (!current) {
+    showClear(d.note);
+  }
+  if (!alarm.length) speak(d.say);
 }
 
 // Live status, e.g. "IDLE 11mg 0.0Hz 91%"
@@ -205,15 +241,16 @@ function onStatus(e) {
 }
 
 $("action").onclick = () => {
+  const stopped = current && (current.alarm || current.title === "Possible seizure");
   stopAlarm();
   speechSynthesis.cancel();
-  sendCancel();
-  show({ level: "ok", title: "OK", detail: "The alert was stopped. Monitoring continues." }, false, false);
+  if (stopped) sendCancel();
+  showClear(stopped ? "Last alert stopped" : "");
 };
 
 $("toggle").onclick = () => {
-  $("status").hidden = !$("status").hidden;
-  $("toggle").textContent = $("status").hidden ? "See XIAO board status" : "Hide XIAO board status";
+  $("panel").hidden = !$("panel").hidden;
+  $("toggle").textContent = $("panel").hidden ? "See XIAO board status" : "Hide XIAO board status";
 };
 
 function setConnected(on) {
@@ -234,7 +271,7 @@ async function connect() {
   await ev.startNotifications();
   await st.startNotifications();
   setConnected(true);
-  show(MONITORING, false, false);
+  showClear();
 }
 
 $("connect").onclick = async () => {
@@ -246,7 +283,7 @@ $("connect").onclick = async () => {
     });
     device.addEventListener("gattserverdisconnected", async () => {
       setConnected(false);
-      show({ level: "warn", title: "Connection lost", detail: "Reconnecting to the device..." }, false, true);
+      showCard({ card: "warn", title: "Connection lost", detail: "Reconnecting to the device..." }, false);
       speak("Device disconnected");
       for (;;) {
         try { await connect(); speak("Reconnected"); return; }
