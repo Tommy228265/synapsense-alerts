@@ -25,6 +25,7 @@
   button { display: block; width: 100%; font-size: 19px; padding: 16px; margin-top: 14px;
            border: none; border-radius: 14px; background: #007aff; color: #fff; }
   button.light { background: #fff; color: #007aff; }
+  button.restart { background: transparent; color: #d70015; font-size: 17px; margin-top: 24px; }
   #action { background: #fff; color: #1c1c1e; font-weight: bold; }
   table { width: 100%; background: #fff; border-radius: 14px; margin-top: 8px; border-collapse: collapse; }
   td { padding: 12px 16px; border-bottom: 1px solid #e5e5ea; font-size: 16px; }
@@ -62,6 +63,8 @@
   <table id="log"><tr><td>-</td><td>No events yet</td></tr></table>
 </div>
 
+<button id="restart" class="restart" hidden>Restart device</button>
+
 <script>
 const SERVICE = "7b3a0001-3c2d-4f8e-9a61-5e2b7c9d1a00";
 const EVENT   = "7b3a0002-3c2d-4f8e-9a61-5e2b7c9d1a00";   // short event text
@@ -97,6 +100,11 @@ function describe(t) {
              say: "Warning! The seizure continues!", button: "I'm OK – stop alert" };
   if ((m = t.match(/SEIZURE ENDED, lasted (\d+)s/)))
     return { log: `Seizure ended, lasted ${m[1]} s`, note: `Last seizure lasted ${m[1]} s`, say: "The seizure has ended." };
+  if (t.startsWith("FALL DURING SEIZURE"))
+    return { card: "danger", alarm: true, title: "Fall during seizure", log: "Fall during the seizure",
+             detail: "The wearer fell during the seizure. Go to them now, check for injuries (especially the head) and turn them on their side. Call 911 if they are hurt.",
+             say: "Warning! Fall during seizure! Check the wearer for injuries!", button: "I'm OK – stop alert" };
+  if (t.startsWith("RESTARTING")) return { log: "Device restarting" };
   if (t.startsWith("NO MOVEMENT"))
     return { card: "danger", title: "No movement", log: "No movement after the seizure",
              detail: "No movement since the seizure ended. Check on the wearer.",
@@ -203,6 +211,7 @@ function startAlarm(d) {
 }
 
 function onEvent(e) {
+  if (restarting) return;
   const raw = new TextDecoder().decode(e.target.value);
   const demo = raw.startsWith("DEMO: ");
   const d = describe(raw.replace(/^DEMO: /, ""));
@@ -248,6 +257,23 @@ $("action").onclick = () => {
   showClear(stopped ? "Last alert stopped" : "");
 };
 
+// Restart: reboot the board and reset the page. The page reconnects by itself.
+let restarting = false;
+$("restart").onclick = async () => {
+  if (!confirm("Restart the device? Monitoring stops for about 10 seconds.")) return;
+  restarting = true;
+  stopAlarm();
+  lastNote = "";
+  $("log").innerHTML = "<tr><td>-</td><td>No events yet</td></tr>";
+  ["s-state", "s-move", "s-freq", "s-bat"].forEach((id) => { $(id).textContent = "-"; });
+  showCard({ card: "warn", title: "Restarting", detail: "The device is restarting. This page reconnects by itself in about 10 seconds." }, false);
+  speak("Restarting the device.");
+  try { await commandChar.writeValue(new TextEncoder().encode("X")); } catch (err) {}
+  setTimeout(() => {   // no disconnect: firmware without the restart command
+    if (restarting && device && device.gatt.connected) { restarting = false; showClear(); }
+  }, 15000);
+};
+
 $("toggle").onclick = () => {
   $("panel").hidden = !$("panel").hidden;
   $("toggle").textContent = $("panel").hidden ? "See XIAO board status" : "Hide XIAO board status";
@@ -258,6 +284,7 @@ function setConnected(on) {
   $("conn").className = on ? "on" : "";
   $("connect").hidden = on;
   $("toggle").hidden = !on;
+  $("restart").hidden = !on;
 }
 
 async function connect() {
@@ -271,6 +298,11 @@ async function connect() {
   await ev.startNotifications();
   await st.startNotifications();
   setConnected(true);
+  if (restarting) {
+    restarting = false;
+    addLog("Device restarted");
+    speak("Device restarted. Ready.");
+  }
   showClear();
 }
 
@@ -283,10 +315,12 @@ $("connect").onclick = async () => {
     });
     device.addEventListener("gattserverdisconnected", async () => {
       setConnected(false);
-      showCard({ card: "warn", title: "Connection lost", detail: "Reconnecting to the device..." }, false);
-      speak("Device disconnected");
+      if (!restarting) {
+        showCard({ card: "warn", title: "Connection lost", detail: "Reconnecting to the device..." }, false);
+        speak("Device disconnected");
+      }
       for (;;) {
-        try { await connect(); speak("Reconnected"); return; }
+        try { const wasRestart = restarting; await connect(); if (!wasRestart) speak("Reconnected"); return; }
         catch (err) { await new Promise((r) => setTimeout(r, 3000)); }
       }
     });
